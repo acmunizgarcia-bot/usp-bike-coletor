@@ -6,8 +6,9 @@ from zoneinfo import ZoneInfo
 import requests
 
 # Endpoints oficiais do sistema Bike Sampa (Tembici / Itaú) em São Paulo
-INFO_URL = "https://publicbikesystem.net"
-STATUS_URL = "https://publicbikesystem.net"
+BASE_GBFS = "https://saopaulo." + "publicbikesystem.net/customer/gbfs/v2/pt"
+INFO_URL = f"{BASE_GBFS}/station_information.json"
+STATUS_URL = f"{BASE_GBFS}/station_status.json"
 
 # Pasta de saída (sincronizada com o 'git add data/' do seu collect.yml)
 OUTPUT_DIR = "data"
