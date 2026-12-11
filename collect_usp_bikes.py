@@ -10,6 +10,14 @@ BASE_GBFS = "https://saopaulo." + "publicbikesystem.net/customer/gbfs/v2/pt"
 INFO_URL = f"{BASE_GBFS}/station_information.json"
 STATUS_URL = f"{BASE_GBFS}/station_status.json"
 
+# Endpoint gratuito Open-Meteo (coordenadas centrais do Campus USP Butantã)
+WEATHER_URL = (
+    "https://open-meteo.com"
+    "?latitude=-23.5614&longitude=-46.7308"
+    "&current=temperature_2m,precipitation,rain,weather_code"
+    "&timezone=America%2FSao_Paulo"
+)
+
 # Pasta de saída (sincronizada com o 'git add data/' do seu collect.yml)
 OUTPUT_DIR = "data"
 FILE_USP = os.path.join(OUTPUT_DIR, "coleta_usp_interno.csv")
@@ -34,8 +42,12 @@ ENTORNO_BOUNDS = {
 # Estações que caem no retângulo da USP mas ficam fora do campus (do outro lado do Rio Pinheiros)
 ESTACOES_FORA_DA_USP = {"262"}  # 262 - Colégio Santa Cruz
 
+DIAS_SEMANA = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sab", "Dom"]
+
 CSV_HEADERS = [
     "data_hora_sp",
+    "dia_semana",
+    "eh_fim_de_semana",
     "zona",
     "station_id",
     "nome_estacao",
@@ -43,11 +55,20 @@ CSV_HEADERS = [
     "lat",
     "lon",
     "capacidade",
-    "bikes_disponiveis",
+    "bikes_disponiveis_total",
+    "bikes_mecanicas",
+    "bikes_eletricas",
+    "bikes_quebradas",
     "vagas_livres",
+    "estacao_seca",
+    "estacao_cheia",
     "instalada",
     "alugando",
     "devolvendo",
+    "temp_c",
+    "precipitacao_mm",
+    "codigo_clima_wmo",
+    "esta_chovendo",
 ]
 
 def fetch_json(url, tentativas=3):
@@ -62,11 +83,41 @@ def fetch_json(url, tentativas=3):
                 time.sleep(2)
     raise RuntimeError(f"Falha ao acessar {url} após {tentativas} tentativas.")
 
+def obter_clima_atual():
+    try:
+        response = requests.get(WEATHER_URL, timeout=10)
+        response.raise_for_status()
+        atual = response.json().get("current", {})
+        temp = atual.get("temperature_2m", "")
+        precip = float(atual.get("precipitation", 0.0) or 0.0)
+        rain = float(atual.get("rain", 0.0) or 0.0)
+        wmo = int(atual.get("weather_code", -1) if atual.get("weather_code") is not None else -1)
+
+        # Códigos WMO >= 51 indicam garoa, chuva, pancadas ou trovoada
+        chovendo = 1 if (precip > 0 or rain > 0 or wmo >= 51) else 0
+        return temp, precip, wmo, chovendo
+    except Exception as e:
+        print(f"Aviso: falha ao consultar clima (coleta das bikes seguirá normalmente): {e}")
+        return "", "", "", ""
+
 def dentro_do_perimetro(lat, lon, bounds):
     return (
         bounds["lat_min"] <= lat <= bounds["lat_max"]
         and bounds["lon_min"] <= lon <= bounds["lon_max"]
     )
+
+def extrair_tipos_bike(status_estacao):
+    mecanicas = 0
+    eletricas = 0
+    tipos = status_estacao.get("vehicle_types_available", [])
+    for item in tipos:
+        v_id = str(item.get("vehicle_type_id", "")).upper()
+        qtd = int(item.get("count", 0))
+        if "EBIKE" in v_id or "ELEC" in v_id or v_id == "2":
+            eletricas += qtd
+        else:
+            mecanicas += qtd
+    return mecanicas, eletricas
 
 def salvar_csv(caminho_arquivo, linhas):
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -79,14 +130,19 @@ def salvar_csv(caminho_arquivo, linhas):
         writer.writerows(linhas)
 
 def main():
-    agora_sp = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%Y-%m-%d %H:%M:%S")
+    agora_dt = datetime.now(ZoneInfo("America/Sao_Paulo"))
+    agora_sp = agora_dt.strftime("%Y-%m-%d %H:%M:%S")
+    dia_idx = agora_dt.weekday()
+    dia_semana = DIAS_SEMANA[dia_idx]
+    eh_fim_de_semana = 1 if dia_idx >= 5 else 0
 
     info_data = fetch_json(INFO_URL)
     status_data = fetch_json(STATUS_URL)
+    temp_c, precipitacao_mm, codigo_wmo, esta_chovendo = obter_clima_atual()
 
     estacoes_info = info_data.get("data", {}).get("stations", [])
     estacoes_status = {
-        s["station_id"]: s for s in status_data.get("data", {}).get("stations", [])
+        str(s["station_id"]): s for s in status_data.get("data", {}).get("stations", [])
     }
 
     registros_usp = []
@@ -97,15 +153,24 @@ def main():
         lat = float(est.get("lat", 0))
         lon = float(est.get("lon", 0))
 
-        # Ignora estações fora da macro-região USP + Entorno
         if not dentro_do_perimetro(lat, lon, ENTORNO_BOUNDS):
             continue
 
         st = estacoes_status.get(sid, {})
         eh_usp = dentro_do_perimetro(lat, lon, USP_BOUNDS) and (sid not in ESTACOES_FORA_DA_USP)
 
+        total_bikes = int(st.get("num_bikes_available", 0))
+        vagas = int(st.get("num_docks_available", 0))
+        quebradas = int(st.get("num_bikes_disabled", 0))
+        mecanicas, eletricas = extrair_tipos_bike(st)
+
+        if (mecanicas + eletricas) == 0 and total_bikes > 0:
+            mecanicas = total_bikes
+
         linha = {
             "data_hora_sp": agora_sp,
+            "dia_semana": dia_semana,
+            "eh_fim_de_semana": eh_fim_de_semana,
             "zona": "USP_INTERNO" if eh_usp else "METRO_BUTANTA_ENTORNO",
             "station_id": sid,
             "nome_estacao": est.get("name", ""),
@@ -113,11 +178,20 @@ def main():
             "lat": lat,
             "lon": lon,
             "capacidade": est.get("capacity", ""),
-            "bikes_disponiveis": st.get("num_bikes_available", 0),
-            "vagas_livres": st.get("num_docks_available", 0),
+            "bikes_disponiveis_total": total_bikes,
+            "bikes_mecanicas": mecanicas,
+            "bikes_eletricas": eletricas,
+            "bikes_quebradas": quebradas,
+            "vagas_livres": vagas,
+            "estacao_seca": 1 if total_bikes == 0 else 0,
+            "estacao_cheia": 1 if vagas == 0 else 0,
             "instalada": st.get("is_installed", 1),
             "alugando": st.get("is_renting", 1),
             "devolvendo": st.get("is_returning", 1),
+            "temp_c": temp_c,
+            "precipitacao_mm": precipitacao_mm,
+            "codigo_clima_wmo": codigo_wmo,
+            "esta_chovendo": esta_chovendo,
         }
 
         if eh_usp:
@@ -131,7 +205,7 @@ def main():
         salvar_csv(FILE_ENTORNO, registros_entorno)
 
     print(
-        f"[{agora_sp}] Coleta concluída: "
+        f"[{agora_sp} - {dia_semana} | {temp_c}°C | Chuva={esta_chovendo}] Coleta concluída: "
         f"{len(registros_usp)} estações na USP | "
         f"{len(registros_entorno)} estações no entorno."
     )
