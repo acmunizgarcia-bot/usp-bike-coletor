@@ -23,13 +23,16 @@ USP_BOUNDS = {
     "lon_max": -46.7115,
 }
 
-# Perímetro 2: Entorno ampliado (inclui Metrô Butantã, Vital Brasil, MMDC, Pinheiros/Portões)
+# Perímetro 2: Entorno ampliado (cobre Metrô Butantã, Vital Brasil, Pinheiros e arredores de P1, P2, P3 e Mercadão)
 ENTORNO_BOUNDS = {
-    "lat_min": -23.5780,
-    "lat_max": -23.5450,
-    "lon_min": -46.7480,
-    "lon_max": -46.7040,
+    "lat_min": -23.5830,
+    "lat_max": -23.5400,
+    "lon_min": -46.7580,
+    "lon_max": -46.7000,
 }
+
+# Estações que caem no retângulo da USP mas ficam fora do campus (do outro lado do Rio Pinheiros)
+ESTACOES_FORA_DA_USP = {"262"}  # 262 - Colégio Santa Cruz
 
 CSV_HEADERS = [
     "data_hora_sp",
@@ -47,7 +50,6 @@ CSV_HEADERS = [
     "devolvendo",
 ]
 
-
 def fetch_json(url, tentativas=3):
     for tentativa in range(1, tentativas + 1):
         try:
@@ -60,13 +62,11 @@ def fetch_json(url, tentativas=3):
                 time.sleep(2)
     raise RuntimeError(f"Falha ao acessar {url} após {tentativas} tentativas.")
 
-
 def dentro_do_perimetro(lat, lon, bounds):
     return (
         bounds["lat_min"] <= lat <= bounds["lat_max"]
         and bounds["lon_min"] <= lon <= bounds["lon_max"]
     )
-
 
 def salvar_csv(caminho_arquivo, linhas):
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -77,7 +77,6 @@ def salvar_csv(caminho_arquivo, linhas):
         if not arquivo_existe:
             writer.writeheader()
         writer.writerows(linhas)
-
 
 def main():
     agora_sp = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%Y-%m-%d %H:%M:%S")
@@ -94,16 +93,16 @@ def main():
     registros_entorno = []
 
     for est in estacoes_info:
-        sid = est.get("station_id")
+        sid = str(est.get("station_id", ""))
         lat = float(est.get("lat", 0))
         lon = float(est.get("lon", 0))
 
-        # Ignora estações fora da macro-região USP + Metrô Butantã
+        # Ignora estações fora da macro-região USP + Entorno
         if not dentro_do_perimetro(lat, lon, ENTORNO_BOUNDS):
             continue
 
         st = estacoes_status.get(sid, {})
-        eh_usp = dentro_do_perimetro(lat, lon, USP_BOUNDS)
+        eh_usp = dentro_do_perimetro(lat, lon, USP_BOUNDS) and (sid not in ESTACOES_FORA_DA_USP)
 
         linha = {
             "data_hora_sp": agora_sp,
@@ -134,9 +133,8 @@ def main():
     print(
         f"[{agora_sp}] Coleta concluída: "
         f"{len(registros_usp)} estações na USP | "
-        f"{len(registros_entorno)} estações no entorno do Metrô Butantã."
+        f"{len(registros_entorno)} estações no entorno."
     )
-
 
 if __name__ == "__main__":
     main()
