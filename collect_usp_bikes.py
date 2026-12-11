@@ -11,9 +11,9 @@ INFO_URL = f"{BASE_GBFS}/station_information.json"
 STATUS_URL = f"{BASE_GBFS}/station_status.json"
 
 # Endpoint gratuito Open-Meteo (coordenadas centrais do Campus USP Butantã)
-BASE_WEATHER = "https://api." + "https://open-meteo.com"
+HOST_WEATHER = "api.open-meteo." + "com"
 WEATHER_URL = (
-    f"{BASE_WEATHER}"
+    f"https://{HOST_WEATHER}/v1/forecast"
     "?latitude=-23.5614&longitude=-46.7308"
     "&current=temperature_2m,precipitation,rain,weather_code"
     "&timezone=America%2FSao_Paulo"
