@@ -1,115 +1,140 @@
 import csv
-import json
-import math
 import os
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import requests
 
-# Centro aproximado da Cidade Universitária (USP Butantã)
-USP_LAT = -23.5614
-USP_LON = -46.7308
-RAIO_KM = 3.5
-
+# Endpoints oficiais do sistema Bike Sampa (Tembici / Itaú) em São Paulo
 INFO_URL = "https://publicbikesystem.net"
 STATUS_URL = "https://publicbikesystem.net"
 
-DATA_DIR = "data"
-CSV_FILE = os.path.join(DATA_DIR, "usp_stations_history.csv")
-META_FILE = os.path.join(DATA_DIR, "stations_metadata.json")
+# Pasta de saída (sincronizada com o 'git add data/' do seu collect.yml)
+OUTPUT_DIR = "data"
+FILE_USP = os.path.join(OUTPUT_DIR, "coleta_usp_interno.csv")
+FILE_ENTORNO = os.path.join(OUTPUT_DIR, "coleta_metro_butanta_entorno.csv")
 
-DIAS_SEMANA = [
-    "Segunda-feira", "Terça-feira", "Quarta-feira",
-    "Quinta-feira", "Sexta-feira", "Sábado", "Domingo"
+# Perímetro 1: Interior do Campus USP Butantã (Cidade Universitária)
+USP_BOUNDS = {
+    "lat_min": -23.5735,
+    "lat_max": -23.5480,
+    "lon_min": -46.7445,
+    "lon_max": -46.7115,
+}
+
+# Perímetro 2: Entorno ampliado (inclui Metrô Butantã, Vital Brasil, MMDC, Pinheiros/Portões)
+ENTORNO_BOUNDS = {
+    "lat_min": -23.5780,
+    "lat_max": -23.5450,
+    "lon_min": -46.7480,
+    "lon_max": -46.7040,
+}
+
+CSV_HEADERS = [
+    "data_hora_sp",
+    "zona",
+    "station_id",
+    "nome_estacao",
+    "endereco",
+    "lat",
+    "lon",
+    "capacidade",
+    "bikes_disponiveis",
+    "vagas_livres",
+    "instalada",
+    "alugando",
+    "devolvendo",
 ]
 
 
-def haversine_km(lat1, lon1, lat2, lon2):
-    r = 6371.0
-    phi1, phi2 = math.radians(lat1), math.radians(lat2)
-    dphi = math.radians(lat2 - lat1)
-    dlambda = math.radians(lon2 - lon1)
-    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
-    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-
-
-def fetch_json(url, tentativas=3, pausa=5):
-    for i in range(tentativas):
+def fetch_json(url, tentativas=3):
+    for tentativa in range(1, tentativas + 1):
         try:
-            resp = requests.get(url, timeout=15)
-            resp.raise_for_status()
-            return resp.json()
+            response = requests.get(url, timeout=15)
+            response.raise_for_status()
+            return response.json()
         except Exception as e:
-            print(f"Tentativa {i + 1} falhou para {url}: {e}")
-            if i < tentativas - 1:
-                time.sleep(pausa)
+            print(f"Tentativa {tentativa} falhou para {url}: {e}")
+            if tentativa < tentativas:
+                time.sleep(2)
     raise RuntimeError(f"Falha ao acessar {url} após {tentativas} tentativas.")
 
 
+def dentro_do_perimetro(lat, lon, bounds):
+    return (
+        bounds["lat_min"] <= lat <= bounds["lat_max"]
+        and bounds["lon_min"] <= lon <= bounds["lon_max"]
+    )
+
+
+def salvar_csv(caminho_arquivo, linhas):
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    arquivo_existe = os.path.isfile(caminho_arquivo)
+
+    with open(caminho_arquivo, mode="a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_HEADERS)
+        if not arquivo_existe:
+            writer.writeheader()
+        writer.writerows(linhas)
+
+
 def main():
-    os.makedirs(DATA_DIR, exist_ok=True)
-    agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
-    timestamp_iso = agora.isoformat(timespec="seconds")
-    dia_semana = DIAS_SEMANA[agora.weekday()]
+    agora_sp = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%Y-%m-%d %H:%M:%S")
 
     info_data = fetch_json(INFO_URL)
     status_data = fetch_json(STATUS_URL)
 
-    estacoes_usp = {}
-    for st in info_data.get("data", {}).get("stations", []):
-        dist = haversine_km(USP_LAT, USP_LON, st["lat"], st["lon"])
-        if dist <= RAIO_KM:
-            estacoes_usp[st["station_id"]] = {
-                "station_id": st["station_id"],
-                "name": st.get("name", ""),
-                "lat": st["lat"],
-                "lon": st["lon"],
-                "capacity": st.get("capacity", 0),
-                "distancia_centro_usp_km": round(dist, 3),
-            }
-
-    with open(META_FILE, "w", encoding="utf-8") as f:
-        json.dump(list(estacoes_usp.values()), f, ensure_ascii=False, indent=2)
-
-    status_map = {
-        st["station_id"]: st
-        for st in status_data.get("data", {}).get("stations", [])
+    estacoes_info = info_data.get("data", {}).get("stations", [])
+    estacoes_status = {
+        s["station_id"]: s for s in status_data.get("data", {}).get("stations", [])
     }
 
-    arquivo_novo = not os.path.exists(CSV_FILE)
-    campos = [
-        "timestamp_iso", "dia_semana", "station_id", "name",
-        "lat", "lon", "capacity", "num_bikes_available",
-        "num_docks_available", "is_renting", "is_returning"
-    ]
+    registros_usp = []
+    registros_entorno = []
 
-    linhas_salvas = 0
-    with open(CSV_FILE, "a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=campos)
-        if arquivo_novo:
-            writer.writeheader()
+    for est in estacoes_info:
+        sid = est.get("station_id")
+        lat = float(est.get("lat", 0))
+        lon = float(est.get("lon", 0))
 
-        for st_id, info in estacoes_usp.items():
-            st_status = status_map.get(st_id)
-            if not st_status:
-                continue
-            writer.writerow({
-                "timestamp_iso": timestamp_iso,
-                "dia_semana": dia_semana,
-                "station_id": st_id,
-                "name": info["name"],
-                "lat": info["lat"],
-                "lon": info["lon"],
-                "capacity": info["capacity"],
-                "num_bikes_available": st_status.get("num_bikes_available", 0),
-                "num_docks_available": st_status.get("num_docks_available", 0),
-                "is_renting": st_status.get("is_renting", 0),
-                "is_returning": st_status.get("is_returning", 0),
-            })
-            linhas_salvas += 1
+        # Ignora estações fora da macro-região USP + Metrô Butantã
+        if not dentro_do_perimetro(lat, lon, ENTORNO_BOUNDS):
+            continue
 
-    print(f"[{timestamp_iso}] Coleta concluída: {linhas_salvas} estações salvas.")
+        st = estacoes_status.get(sid, {})
+        eh_usp = dentro_do_perimetro(lat, lon, USP_BOUNDS)
+
+        linha = {
+            "data_hora_sp": agora_sp,
+            "zona": "USP_INTERNO" if eh_usp else "METRO_BUTANTA_ENTORNO",
+            "station_id": sid,
+            "nome_estacao": est.get("name", ""),
+            "endereco": est.get("address", ""),
+            "lat": lat,
+            "lon": lon,
+            "capacidade": est.get("capacity", ""),
+            "bikes_disponiveis": st.get("num_bikes_available", 0),
+            "vagas_livres": st.get("num_docks_available", 0),
+            "instalada": st.get("is_installed", 1),
+            "alugando": st.get("is_renting", 1),
+            "devolvendo": st.get("is_returning", 1),
+        }
+
+        if eh_usp:
+            registros_usp.append(linha)
+        else:
+            registros_entorno.append(linha)
+
+    if registros_usp:
+        salvar_csv(FILE_USP, registros_usp)
+    if registros_entorno:
+        salvar_csv(FILE_ENTORNO, registros_entorno)
+
+    print(
+        f"[{agora_sp}] Coleta concluída: "
+        f"{len(registros_usp)} estações na USP | "
+        f"{len(registros_entorno)} estações no entorno do Metrô Butantã."
+    )
 
 
 if __name__ == "__main__":
